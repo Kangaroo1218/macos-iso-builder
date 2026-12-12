@@ -1,0 +1,48 @@
+name: COS connectivity check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Install rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Probe COS
+        env:
+          RCLONE_CONFIG_COS_TYPE: s3
+          RCLONE_CONFIG_COS_PROVIDER: TencentCOS
+          RCLONE_CONFIG_COS_ACCESS_KEY_ID: ${{ secrets.TCOS_SECRET_ID }}
+          RCLONE_CONFIG_COS_SECRET_ACCESS_KEY: ${{ secrets.TCOS_SECRET_KEY }}
+          RCLONE_CONFIG_COS_ENDPOINT: cos.${{ secrets.TCOS_REGION }}.myqcloud.com
+          TCOS_BUCKET: ${{ secrets.TCOS_BUCKET }}
+          TCOS_REGION: ${{ secrets.TCOS_REGION }}
+        run: |
+          echo "endpoint      = cos.$TCOS_REGION.myqcloud.com"
+          echo "bucket        = $TCOS_BUCKET"
+          echo "bucket 长度   = ${#TCOS_BUCKET}"
+          if echo "$TCOS_BUCKET" | grep -q -- '-'; then
+            echo "bucket 含后缀   = 是"
+          else
+            echo "bucket 含后缀   = 否（很可能缺 APPID 后缀，桶全名应为 name-125xxxxxxx）"
+          fi
+          echo ""
+          echo "--- 1) rclone lsd cos: 账号可见的桶 ---"
+          rclone lsd cos: --s3-no-check-bucket 2>&1 | head -40
+          echo ""
+          echo "--- 2) 直接访问目标桶 ---"
+          rclone lsf "cos:$TCOS_BUCKET" --max-depth 1 --s3-no-check-bucket 2>&1 | head -40
+          echo ""
+          echo "--- 3) 小文件写入测试 ---"
+          echo hello > test.txt
+          rclone copyto test.txt "cos:$TCOS_BUCKET/macos/_check.txt" --s3-no-check-bucket 2>&1 | head -20
+          echo ""
+          echo "--- 4) 读回测试 ---"
+          rclone lsf "cos:$TCOS_BUCKET/macos" --s3-no-check-bucket 2>&1 | head -20
