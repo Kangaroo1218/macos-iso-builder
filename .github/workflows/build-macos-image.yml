@@ -33,6 +33,9 @@ on:
           - 'iso'
           - 'dmg'
 
+permissions:
+  contents: read
+
 jobs:
   preflight:
     if: ${{ inputs.macos_version != '' && inputs.image_format != '' }}
@@ -93,7 +96,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs._build == 'true'
     runs-on: macos-15-intel
-    timeout-minutes: 80
+    timeout-minutes: 300
 
     steps:
       - name: Checkout repository
@@ -120,13 +123,40 @@ jobs:
             echo "image_name=$(basename *.dmg.img)" >> $GITHUB_OUTPUT
           fi
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.create_image.outputs.image_name }}
-          compression-level: 0
-          retention-days: 15
-          archive: false
+      - name: Install rclone
+        run: brew install rclone
+
+      - name: Upload to Tencent COS
+        id: upload_cos
+        env:
+          RCLONE_CONFIG_COS_TYPE: s3
+          RCLONE_CONFIG_COS_PROVIDER: TencentCOS
+          RCLONE_CONFIG_COS_ACCESS_KEY_ID: ${{ secrets.TCOS_SECRET_ID }}
+          RCLONE_CONFIG_COS_SECRET_ACCESS_KEY: ${{ secrets.TCOS_SECRET_KEY }}
+          RCLONE_CONFIG_COS_ENDPOINT: cos.${{ secrets.TCOS_REGION }}.myqcloud.com
+          RCLONE_CONFIG_COS_ACL: public-read
+          TCOS_BUCKET: ${{ secrets.TCOS_BUCKET }}
+          TCOS_REGION: ${{ secrets.TCOS_REGION }}
+        run: |
+          set -euo pipefail
+          NAME="${{ steps.create_image.outputs.image_name }}"
+          if [ -z "$RCLONE_CONFIG_COS_ACCESS_KEY_ID" ] || [ -z "$TCOS_BUCKET" ] || [ -z "$TCOS_REGION" ]; then
+            echo "::error::缺少 COS 配置：请在仓库 Secrets 中设置 TCOS_SECRET_ID、TCOS_SECRET_KEY、TCOS_BUCKET、TCOS_REGION"
+            exit 1
+          fi
+          shasum -a 256 "$NAME" | awk '{print $1}' > "$NAME.sha256"
+          rclone copyto "$NAME" "cos:$TCOS_BUCKET/macos/$NAME" \
+            --s3-chunk-size 64M --s3-upload-concurrency 8 --transfers 1 \
+            --stats 30s --stats-one-line --retries 5
+          rclone copyto "$NAME.sha256" "cos:$TCOS_BUCKET/macos/$NAME.sha256" --retries 5
+          URL="https://$TCOS_BUCKET.cos.$TCOS_REGION.myqcloud.com/macos/$NAME"
+          echo "DOWNLOAD_URL=$URL" >> $GITHUB_OUTPUT
+          echo "下载地址：$URL"
+          {
+            echo "### 下载地址"
+            echo ""
+            echo "$URL"
+          } >> $GITHUB_STEP_SUMMARY
 
       - name: Summary
         if: always()
@@ -152,5 +182,5 @@ jobs:
             fi
             sum "" \
                 "> [!TIP]" \
-                "> Enable [Cloudflare WARP](https://one.one.one.one/) for faster download from GitHub artifact."
+                "> The image has been uploaded to Tencent COS. Download the link from the *Upload to Tencent COS* step, then verify against the .sha256 file."
           fi
